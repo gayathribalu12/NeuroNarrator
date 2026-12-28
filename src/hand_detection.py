@@ -1,200 +1,100 @@
 
 import cv2
 import mediapipe as mp
+import numpy as np
 
-from src.feature_extraction import extract_hand_features
+from src.feature_extraction import extract_frame_features
 
-
-# =====================================
-# 1. MEDIAPIPE TASKS API CONFIGURATION
-# =====================================
 
 BaseOptions = mp.tasks.BaseOptions
-HandLandmarker = mp.tasks.vision.HandLandmarker
-HandLandmarkerOptions = mp.tasks.vision.HandLandmarkerOptions
-RunningMode = mp.tasks.vision.RunningMode
+Vision = mp.tasks.vision
+RunningMode = Vision.RunningMode
 
 
-# Configure hand detector
-options = HandLandmarkerOptions(
-    base_options=BaseOptions(
-        model_asset_path="models/hand_landmarker.task"
-    ),
-    running_mode=RunningMode.VIDEO,
-    num_hands=2,
-    min_hand_detection_confidence=0.7,
-    min_hand_presence_confidence=0.7,
-    min_tracking_confidence=0.7
-)
+def extract_video_sequence(video_path):
 
+    cap = cv2.VideoCapture(str(video_path))
 
-# =====================================
-# 2. DRAW HAND LANDMARKS
-# =====================================
+    if not cap.isOpened():
+        raise RuntimeError(f"Cannot open video: {video_path}")
 
-def draw_hand_landmarks(frame, hand_landmarks):
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if fps <= 0:
+        fps = 25.0
 
-    height, width, _ = frame.shape
-
-    # Draw connections between landmarks
-    connections = (
-        mp.tasks.vision.HandLandmarksConnections.HAND_CONNECTIONS
+    hand_options = Vision.HandLandmarkerOptions(
+        base_options=BaseOptions(
+            model_asset_path="models/hand_landmarker.task"
+        ),
+        running_mode=RunningMode.VIDEO,
+        num_hands=2
     )
 
-    for connection in connections:
+    pose_options = Vision.PoseLandmarkerOptions(
+        base_options=BaseOptions(
+            model_asset_path="models/pose_landmarker_lite.task"
+        ),
+        running_mode=RunningMode.VIDEO,
+        num_poses=1
+    )
 
-        start = hand_landmarks[connection.start]
-        end = hand_landmarks[connection.end]
+    face_options = Vision.FaceLandmarkerOptions(
+        base_options=BaseOptions(
+            model_asset_path="models/face_landmarker.task"
+        ),
+        running_mode=RunningMode.VIDEO,
+        num_faces=1
+    )
 
-        x1 = int(start.x * width)
-        y1 = int(start.y * height)
+    sequence = []
+    frame_index = 0
 
-        x2 = int(end.x * width)
-        y2 = int(end.y * height)
+    try:
+        with Vision.HandLandmarker.create_from_options(hand_options) as hand_detector, \
+             Vision.PoseLandmarker.create_from_options(pose_options) as pose_detector, \
+             Vision.FaceLandmarker.create_from_options(face_options) as face_detector:
 
-        cv2.line(
-            frame,
-            (x1, y1),
-            (x2, y2),
-            (255, 255, 255),
-            2
-        )
+            while True:
 
-    # Draw green landmark points
-    for landmark in hand_landmarks:
+                success, frame = cap.read()
 
-        x = int(landmark.x * width)
-        y = int(landmark.y * height)
+                if not success:
+                    break
 
-        cv2.circle(
-            frame,
-            (x, y),
-            5,
-            (0, 255, 0),
-            -1
-        )
+                rgb_frame = cv2.cvtColor(
+                    frame,
+                    cv2.COLOR_BGR2RGB
+                )
 
+                mp_image = mp.Image(
+                    image_format=mp.ImageFormat.SRGB,
+                    data=rgb_frame
+                )
 
-# =====================================
-# 3. START WEBCAM
-# =====================================
+                timestamp_ms = int(frame_index * 1000 / fps)
 
-cap = cv2.VideoCapture(0)
+                hand_results = hand_detector.detect_for_video(
+                    mp_image, timestamp_ms
+                )
 
-if not cap.isOpened():
-    print("Error: Cannot access webcam")
-    exit()
+                pose_results = pose_detector.detect_for_video(
+                    mp_image, timestamp_ms
+                )
 
-print("NeuroNarrator started!")
-print("Press P to print landmark features")
-print("Press Q to quit")
+                face_results = face_detector.detect_for_video(
+                    mp_image, timestamp_ms
+                )
 
+                frame_features = extract_frame_features(
+                    hand_results,
+                    pose_results,
+                    face_results
+                )
 
-# =====================================
-# 4. CREATE HAND DETECTOR
-# =====================================
+                sequence.append(frame_features)
+                frame_index += 1
 
-with HandLandmarker.create_from_options(options) as detector:
+    finally:
+        cap.release()
 
-    last_timestamp = -1
-
-    while True:
-
-        # Capture webcam frame
-        ret, frame = cap.read()
-
-        if not ret:
-            print("Error: Cannot read frame")
-            break
-
-        # Convert BGR to RGB
-        rgb_frame = cv2.cvtColor(
-            frame,
-            cv2.COLOR_BGR2RGB
-        )
-
-        # Convert frame to MediaPipe image
-        mp_image = mp.Image(
-            image_format=mp.ImageFormat.SRGB,
-            data=rgb_frame
-        )
-
-        # Generate increasing timestamp
-        timestamp_ms = max(
-            int(cap.get(cv2.CAP_PROP_POS_MSEC)),
-            last_timestamp + 1
-        )
-
-        last_timestamp = timestamp_ms
-
-        # Detect hands
-        results = detector.detect_for_video(
-            mp_image,
-            timestamp_ms
-        )
-
-        # Store extracted features
-        features = []
-
-        # =====================================
-        # 5. PROCESS DETECTED HANDS
-        # =====================================
-
-        for hand_landmarks in results.hand_landmarks:
-
-            # Draw hand skeleton
-            draw_hand_landmarks(
-                frame,
-                hand_landmarks
-            )
-
-            # Extract 63 numerical features
-            features = extract_hand_features(
-                hand_landmarks
-            )
-
-            # Display feature count
-            cv2.putText(
-                frame,
-                f"Features: {len(features)}",
-                (20, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1,
-                (0, 255, 0),
-                2
-            )
-
-        # =====================================
-        # 6. DISPLAY WEBCAM
-        # =====================================
-
-        cv2.imshow(
-            "NeuroNarrator - Hand Detection",
-            frame
-        )
-
-        # Read keyboard input once per frame
-        key = cv2.waitKey(1) & 0xFF
-
-        # Print extracted features when P is pressed
-        if key == ord('p'):
-
-            if features:
-                print("Extracted features:", features)
-                print("Total features:", len(features))
-            else:
-                print("No hand detected!")
-
-        # Exit when Q is pressed
-        if key == ord('q'):
-            break
-
-
-# =====================================
-# 7. RELEASE RESOURCES
-# =====================================
-
-cap.release()
-cv2.destroyAllWindows()
-
-print("NeuroNarrator stopped!")
+    return np.array(sequence, dtype=np.float32)
